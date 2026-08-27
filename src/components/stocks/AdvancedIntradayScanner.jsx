@@ -1,8 +1,9 @@
+'use client';
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchChartDataByIndex, fetchScannerMarketData, getMarketSessionStatus } from '../../services/stocksService';
 import {
-  emaSeries, calcVWAP, calcRSI, calcADX, calcATR, calcMACD,
-  calcRVOL, calcORB, detectCandlePattern, normalizeCandles,
+  emaSeries, calcRSI, calcADX, calcATR, calcMACD, normalizeCandles,
 } from '../../services/indicatorEngine.js';
 
 const TIMEFRAMES = [
@@ -20,7 +21,6 @@ const SCANNER_TABS = [
   { key: 'breakout', label: '🚀 Breakout' },
   { key: 'active', label: '📊 Most Active' },
   { key: 'industries', label: '🏭 Strong Industries' },
-  { key: 'avoid', label: '⚠️ Avoid Today' },
   { key: 'learning', label: '📚 Learning Mode' },
 ];
 
@@ -287,23 +287,6 @@ function normalizeCandle(raw, index) {
   };
 }
 
-function normalizeCandlesFromChart(payload) {
-  const possible = [
-    payload?.candles,
-    payload?.data?.candles,
-    payload?.grapthData,
-    payload?.graphData,
-    payload?.data?.grapthData,
-    payload?.data?.graphData,
-    payload?.data,
-    payload,
-  ].find(Array.isArray);
-
-  return (possible || [])
-    .map(normalizeCandle)
-    .filter((candle) => candle.open && candle.high && candle.low && candle.close);
-}
-
 function aggregateCandles(candles, minutes) {
   if (!candles.length || minutes <= 1) return candles;
   const bucketSize = minutes;
@@ -342,6 +325,8 @@ function normalizeCandlesFromChart(payload) {
   ].find(Array.isArray);
   return (possible || []).map(normalizeCandle).filter((c) => c.open && c.high && c.low && c.close);
 }
+
+function levelInfo(candles, row) {
   const highs = candles.map((c) => c.high).filter(Boolean);
   const lows = candles.map((c) => c.low).filter(Boolean);
   const recent = candles.slice(-20);
@@ -990,7 +975,13 @@ export default function AdvancedIntradayScanner() {
   const [chartLoading, setChartLoading] = useState(false);
   const [error, setError] = useState('');
   const [lastUpdated, setLastUpdated] = useState(null);
-  const [marketSession] = useState(() => getMarketSessionStatus());
+  const [marketSession, setMarketSession] = useState(() => getMarketSessionStatus());
+  useEffect(() => {
+    const update = () => setMarketSession(getMarketSessionStatus());
+    update();
+    const id = setInterval(update, 30000);
+    return () => clearInterval(id);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1070,7 +1061,6 @@ export default function AdvancedIntradayScanner() {
     if (activeTab === 'bullish') return analyses.filter((row) => row.buyScore >= 80).filter(industryFilter);
     if (activeTab === 'breakout') return analyses.filter((row) => row.resistanceBreakout).filter(industryFilter);
     if (activeTab === 'active') return analyses.slice().sort((a, b) => b.volume - a.volume).filter(industryFilter).slice(0, 20);
-    if (activeTab === 'avoid') return analyses.filter((row) => !row.hasRequiredData || row.setupLabel.includes('AVOID')).filter(industryFilter);
     if (activeTab === 'industries') return analyses.filter(industryFilter);
     return analyses.filter(industryFilter).slice(0, 10);
   }, [activeTab, analyses, selectedIndustry]);

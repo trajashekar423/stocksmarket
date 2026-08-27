@@ -1,3 +1,4 @@
+import { getNSEParts } from '../utils/nseTime.js';
 /**
  * Universal NSE Indicator Engine
  * Computes VWAP, RSI(14), ADX(14), RVOL, ORB, EMA9/20/50, MACD, ATR, candle patterns
@@ -83,7 +84,12 @@ export function normalizeCandles(raw, symbol) {
           if (m) {
             const months = { Jan:0,Feb:1,Mar:2,Apr:3,May:4,Jun:5,Jul:6,Aug:7,Sep:8,Oct:9,Nov:10,Dec:11 };
             const mo = months[m[2]] ?? parseInt(m[2], 10) - 1;
-            timestamp = new Date(parseInt(m[3],10), mo, parseInt(m[1],10), parseInt(m[4]||'9',10), parseInt(m[5]||'15',10));
+            const y = parseInt(m[3], 10);
+            const day = parseInt(m[1], 10);
+            const hour = parseInt(m[4] || '9', 10);
+            const minute = parseInt(m[5] || '15', 10);
+            // NSE timestamps without an offset are IST. Convert IST to UTC explicitly.
+            timestamp = new Date(Date.UTC(y, mo, day, hour, minute) - (5.5 * 60 * 60 * 1000));
           }
         }
       } else {
@@ -276,7 +282,8 @@ export function calcRVOL(candles, currentVolume, averageVolume) {
       if (!c.timestamp) continue;
       const d = c.timestamp instanceof Date ? c.timestamp : new Date(c.timestamp);
       if (isNaN(d.getTime())) continue;
-      const key = d.getHours() * 60 + d.getMinutes();
+      const n = getNSEParts(d);
+        const key = n.minutes;
       if (!byMinute.has(key)) byMinute.set(key, []);
       byMinute.get(key).push(toN(c.volume));
     }
@@ -285,7 +292,8 @@ export function calcRVOL(candles, currentVolume, averageVolume) {
     if (last?.timestamp) {
       const d = last.timestamp instanceof Date ? last.timestamp : new Date(last.timestamp);
       if (!isNaN(d.getTime())) {
-        const key = d.getHours() * 60 + d.getMinutes();
+        const n = getNSEParts(d);
+        const key = n.minutes;
         const slot = byMinute.get(key) || [];
         if (slot.length >= 2) {
           const avg = slot.slice(0, -1).reduce((s, v) => s + v, 0) / (slot.length - 1);
@@ -323,21 +331,18 @@ export function calcORB(candles, orbMinutes = ORB_MINUTES) {
   // Find market open time from first candle or use 09:15 IST
   const first = candles[0];
   const firstTs = first?.timestamp instanceof Date ? first.timestamp : new Date(first?.timestamp);
-  const baseMs = isNaN(firstTs?.getTime())
-    ? null
-    : new Date(firstTs.getFullYear(), firstTs.getMonth(), firstTs.getDate(), NSE_OPEN_HOUR, NSE_OPEN_MIN, 0).getTime();
+  const firstNse = isNaN(firstTs?.getTime()) ? null : getNSEParts(firstTs);
+  const tradingDate = firstNse?.date || null;
 
-  let orbCandles;
-  if (baseMs) {
-    const cutoff = baseMs + orbMinutes * 60 * 1000;
-    orbCandles = candles.filter((c) => {
-      const ts = c.timestamp instanceof Date ? c.timestamp : new Date(c.timestamp);
-      return !isNaN(ts.getTime()) && ts.getTime() >= baseMs && ts.getTime() <= cutoff;
-    });
-  }
+  let orbCandles = candles.filter((c) => {
+    const ts = c.timestamp instanceof Date ? c.timestamp : new Date(c.timestamp);
+    if (isNaN(ts.getTime())) return false;
+    const n = getNSEParts(ts);
+    return n.date === tradingDate && n.minutes >= (NSE_OPEN_HOUR * 60 + NSE_OPEN_MIN) && n.minutes < (NSE_OPEN_HOUR * 60 + NSE_OPEN_MIN + orbMinutes);
+  });
 
-  // Fallback: use first N candles (assume 1-min or 5-min bars)
-  if (!orbCandles || !orbCandles.length) {
+  // Fallback only when timestamp timezone/session cannot be resolved.
+  if (!orbCandles.length && candles.length) {
     orbCandles = candles.slice(0, Math.max(1, Math.ceil(orbMinutes / 5)));
   }
 
@@ -373,55 +378,20 @@ export function calcMACD(closes) {
   return { macd: macdVal, signal: signalVal, histogram: hist, status: 'valid' };
 }
 
+import { detectAllCandlePatterns, analyzeCandleAnatomy, CANDLESTICK_PATTERNS_INFO } from './candlestickPatterns.js';
+
 /* ── Candle patterns ───────────────────────────────────── */
 
 export function detectCandlePattern(candles) {
-  if (!Array.isArray(candles) || candles.length < 2) return null;
-  const last = candles.at(-1);
-  const prev = candles.at(-2);
-
-  const body     = (c) => Math.abs(c.close - c.open);
-  const range    = (c) => Math.max(c.high - c.low, 0.001);
-  const bullish  = (c) => c.close >= c.open;
-  const bodyHigh = (c) => Math.max(c.open, c.close);
-  const bodyLow  = (c) => Math.min(c.open, c.close);
-
-  if (!bullish(prev) && bullish(last) && bodyHigh(last) >= bodyHigh(prev) && bodyLow(last) <= bodyLow(prev))
-    return 'Bullish Engulfing';
-
-  const lowerWick = bodyLow(last) - last.low;
-  const upperWick = last.high - bodyHigh(last);
-  if (lowerWick > body(last) * 2 && upperWick <= body(last) * 0.5 && bullish(last))
-    return 'Hammer';
-
-  if (upperWick > body(last) * 2 && lowerWick <= body(last) * 0.5 && !bullish(last))
-    return 'Shooting Star';
-
-  if (body(last) / range(last) < 0.15)
-    return 'Doji';
-
-  if (!bullish(prev) && bullish(last) && bodyHigh(last) < bodyHigh(prev) && bodyLow(last) > bodyLow(prev))
-    return 'Bullish Harami';
-
-  if (bullish(last) && body(last) / range(last) > 0.7)
-    return 'Strong Bullish Candle';
-
-  if (!bullish(last) && body(last) / range(last) > 0.7)
-    return 'Strong Bearish Candle';
-
-  if (bodyHigh(last) <= bodyHigh(prev) && bodyLow(last) >= bodyLow(prev))
-    return 'Inside Bar';
-
-  if (candles.length >= 3) {
-    const third = candles.at(-3);
-    if (!bullish(third) && body(prev) / range(prev) < 0.35 && bullish(last) && last.close > (third.open + third.close) / 2)
-      return 'Morning Star';
-    if (bullish(third) && bullish(prev) && bullish(last) && last.close > prev.close && prev.close > third.close)
-      return 'Three White Soldiers';
+  if (!Array.isArray(candles) || candles.length < 1) return null;
+  const patterns = detectAllCandlePatterns(candles);
+  if (patterns.length > 0) {
+    return patterns[0].name;
   }
-
   return null;
 }
+
+export { detectAllCandlePatterns, analyzeCandleAnatomy, CANDLESTICK_PATTERNS_INFO };
 
 /* ── Master compute ────────────────────────────────────── */
 

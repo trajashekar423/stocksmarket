@@ -1,3 +1,6 @@
+'use client';
+
+import { getNSEDateTime } from '../../utils/nseTime.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
@@ -27,6 +30,10 @@ import {
   renderTomorrowSetup,
 } from './tomorrowScanner';
 import MomentumScanner from './MomentumScanner.jsx';
+import IntradayTradingModule from '../trading/IntradayTradingModule';
+import StockDetailModal from './StockDetailModal.jsx';
+import CandleExplainer from './CandleExplainer.jsx';
+import PersonalPortfolio from './PersonalPortfolio.jsx';
 
 const UNAVAILABLE = 'Unavailable';
 
@@ -1655,100 +1662,6 @@ function EntrySetups({
 }
 
 /* ============================================================
-   AVOID TABLE
-   ============================================================ */
-
-function AvoidTable({
-  rows,
-}) {
-  if (!rows.length) {
-    return (
-      <div className="text-muted">
-        No avoid candidates.
-      </div>
-    );
-  }
-
-  return (
-    <div className="table-responsive">
-      <table className="table table-bordered table-sm align-middle">
-        <thead>
-          <tr>
-            <th>Symbol</th>
-            <th className="text-end">
-              Price
-            </th>
-            <th className="text-end">
-              Change %
-            </th>
-            <th className="text-end">
-              Volume Ratio
-            </th>
-            <th>
-              Signal
-            </th>
-            <th>
-              Reasons
-            </th>
-          </tr>
-        </thead>
-
-        <tbody>
-          {rows.map(
-            (row, index) => (
-              <tr
-                key={`${row.symbol || row.Symbol || 'r'}-${index}`}
-              >
-                <td>
-                  <strong>
-                    {row.symbol}
-                  </strong>
-                </td>
-
-                <td className="text-end">
-                  {formatMoney(
-                    row.price
-                  )}
-                </td>
-
-                <td className="text-end">
-                  {formatPercent(
-                    row.changePercent
-                  )}
-                </td>
-
-                <td className="text-end">
-                  {typeof row.volumeRatio ===
-                  'number'
-                    ? `${row.volumeRatio.toFixed(
-                        2
-                      )}x`
-                    : UNAVAILABLE}
-                </td>
-
-                <td>
-                  <SignalBadge
-                    signal={
-                      row.signal
-                    }
-                  />
-                </td>
-
-                <td>
-                  {row.avoidReasons.join(
-                    ', '
-                  )}
-                </td>
-              </tr>
-            )
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-/* ============================================================
    MOST ACTIVE
    ============================================================ */
 
@@ -2191,6 +2104,36 @@ export default function Stocks() {
       if (!map.has(ind)) map.set(ind, row.score || 45);
     });
     return map;
+  }, [scanner.scanned]);
+
+  /* ==========================================================
+     MOMENTUM SCANNER CANDIDATE PRE-FILTER (Stage 2)
+     ----------------------------------------------------------
+     The NSE universe is ~1800+ equities. Fetching intraday
+     candles for every universe symbol on every refresh is slow
+     and risks NSE rate limiting. Apply a cheap, symbol-agnostic
+     liquidity filter BEFORE the candle-fetch stage, mirroring:
+       ALL UNIVERSE -> CHEAP FILTER -> CANDIDATES -> CANDLES
+     No symbol is special-cased here — the same rule runs for
+     every row, so any qualifying universe stock can become a
+     candidate (not just NSE Top Ten / Most Active names).
+     ========================================================== */
+
+  const momentumCandidateRows = useMemo(() => {
+    const MAX_CANDIDATES = 300;
+    const MIN_PRICE = 2;
+    const MIN_TRADED_VALUE = 500000; // ~₹5L notional traded value floor
+
+    const candidates = (scanner.scanned || []).filter((row) => {
+      const price = toNumber(row.price);
+      const volume = toNumber(row.volume);
+      if (!price || price < MIN_PRICE || !volume) return false;
+      return price * volume >= MIN_TRADED_VALUE;
+    });
+
+    return candidates
+      .sort((a, b) => (toNumber(b.price) * toNumber(b.volume)) - (toNumber(a.price) * toNumber(a.volume)))
+      .slice(0, MAX_CANDIDATES);
   }, [scanner.scanned]);
 
   /* ==========================================================
@@ -2705,7 +2648,7 @@ export default function Stocks() {
 
           <div className="text-muted">
             {lastUpdated
-              ? `Last: ${lastUpdated.toLocaleTimeString()}`
+              ? `Last: ${getNSEDateTime(lastUpdated).shortTime} IST`
               : ''}
           </div>
         </div>
@@ -3075,76 +3018,6 @@ export default function Stocks() {
       )}
 
       {activeTab ===
-        'block-deals' && (
-        <MarketIntelligenceTable
-          title="Block Deals"
-          rows={marketIntelligence.dealRows.filter((row) => row.mode === MARKET_INTELLIGENCE_DEAL_MODES.block)}
-          columns={DEAL_COLUMNS}
-          loading={marketIntelligenceStatus.loading}
-          error={marketIntelligenceStatus.error}
-          onRowClick={setSelectedStock}
-        />
-      )}
-
-      {activeTab ===
-        'bulk-deals' && (
-        <MarketIntelligenceTable
-          title="Bulk Deals"
-          rows={marketIntelligence.dealRows.filter((row) => row.mode === MARKET_INTELLIGENCE_DEAL_MODES.bulk)}
-          columns={DEAL_COLUMNS}
-          loading={marketIntelligenceStatus.loading}
-          error={marketIntelligenceStatus.error}
-          onRowClick={setSelectedStock}
-        />
-      )}
-
-      {activeTab ===
-        'short-deals' && (
-        <MarketIntelligenceTable
-          title="Short Deals"
-          rows={marketIntelligence.dealRows.filter((row) => row.mode === MARKET_INTELLIGENCE_DEAL_MODES.short)}
-          columns={SHORT_COLUMNS}
-          loading={marketIntelligenceStatus.loading}
-          error={marketIntelligenceStatus.error}
-          onRowClick={setSelectedStock}
-        />
-      )}
-
-      {activeTab ===
-        'volume-spike' && (
-        <MarketIntelligenceTable
-          title="Volume Spike"
-          rows={marketIntelligence.volumeSpikeRows}
-          columns={LIVE_SCANNER_COLUMNS}
-          loading={loading}
-          onRowClick={setSelectedStock}
-        />
-      )}
-
-      {activeTab ===
-        'order-book' && (
-        <MarketIntelligenceTable
-          title="Order Book"
-          rows={marketIntelligence.orderBookRows}
-          columns={ORDER_BOOK_COLUMNS}
-          loading={loading}
-          onRowClick={setSelectedStock}
-        />
-      )}
-
-      {activeTab ===
-        'institutional' && (
-        <MarketIntelligenceTable
-          title="Institutional Activity"
-          rows={marketIntelligence.dealRows}
-          columns={DEAL_COLUMNS}
-          loading={marketIntelligenceStatus.loading}
-          error={marketIntelligenceStatus.error}
-          onRowClick={setSelectedStock}
-        />
-      )}
-
-      {activeTab ===
         'favorites' && (
         <MarketIntelligenceTable
           title="Favorites"
@@ -3153,34 +3026,6 @@ export default function Stocks() {
           loading={loading}
           onRowClick={setSelectedStock}
         />
-      )}
-
-      {activeTab ===
-        'alerts' && (
-        <MarketIntelligenceTable
-          title="Alerts"
-          rows={marketIntelligence.alerts}
-          columns={ALERT_COLUMNS}
-          loading={loading}
-          onRowClick={setSelectedStock}
-        />
-      )}
-
-      {/* AVOID */}
-
-      {activeTab ===
-        'avoid' && (
-        <>
-          <h5>
-            Avoid Today
-          </h5>
-
-          <AvoidTable
-            rows={
-              scanner.avoid
-            }
-          />
-        </>
       )}
 
       {/* TOP GAINERS */}
@@ -3468,129 +3313,14 @@ export default function Stocks() {
         </>
       )}
 
-      {/* MY STOCKS */}
-
-      {activeTab ===
-        'mystocks' && (
-        <>
-          <h5>
-            MyStocks
-          </h5>
-
-          <div className="table-responsive">
-            <table className="table table-striped table-bordered table-sm">
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Company</th>
-                  <th>Price</th>
-                  <th>Change</th>
-                  <th>% Change</th>
-                  <th>Prev Close</th>
-                  <th>Day High</th>
-                  <th>Day Low</th>
-                  <th>Status</th>
-                  <th>Sentiment</th>
-                  <th>Market</th>
-                  <th>Action</th>
-                  <th>Intraday</th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {myStocks.map(
-                  (row) => (
-                    <tr
-                      key={
-                        row.symbol
-                      }
-                    >
-                      <td>
-                        <strong>
-                          {
-                            row.symbol
-                          }
-                        </strong>
-                      </td>
-
-                      <td>
-                        {
-                          row.companyName
-                        }
-                      </td>
-
-                      <td>
-                        {formatMoney(
-                          row.price
-                        )}
-                      </td>
-
-                      <td>
-                        {formatMoney(
-                          row.change
-                        )}
-                      </td>
-
-                      <td>
-                        {formatPercent(
-                          row.pChange
-                        )}
-                      </td>
-
-                      <td>
-                        {formatMoney(
-                          row.previousClose
-                        )}
-                      </td>
-
-                      <td>
-                        {formatMoney(
-                          row.dayHigh
-                        )}
-                      </td>
-
-                      <td>
-                        {formatMoney(
-                          row.dayLow
-                        )}
-                      </td>
-
-                      <td>
-                        {
-                          row.status
-                        }
-                      </td>
-
-                      <td>
-                        {
-                          row.sentiment
-                        }
-                      </td>
-
-                      <td>
-                        {
-                          row.marketDirection
-                        }
-                      </td>
-
-                      <td>
-                        {
-                          row.keyAction
-                        }
-                      </td>
-
-                      <td>
-                        {
-                          row.goodForIntraday
-                        }
-                      </td>
-                    </tr>
-                  )
-                )}
-              </tbody>
-            </table>
-          </div>
-        </>
+      {/* MY STOCKS / PERSONAL PORTFOLIO */}
+      {activeTab === 'mystocks' && (
+        <PersonalPortfolio
+          onQuickTrade={(s) => {
+            setSelectedStock(null);
+            setActiveTab('trading');
+          }}
+        />
       )}
 
       {/* GROUPS */}
@@ -3670,52 +3400,36 @@ export default function Stocks() {
         </>
       )}
 
+      {activeTab === 'trading' && (
+        <div className="mt-3">
+          <IntradayTradingModule />
+        </div>
+      )}
+
       {activeTab === 'momentum' && (
         <MomentumScanner
-          scannerRows={scanner.scanned}
+          scannerRows={momentumCandidateRows}
           marketScore={scanner.marketConfirmation?.score ?? 50}
           industryScoreMap={momentumIndustryScoreMap}
           lastUpdated={lastUpdated}
         />
       )}
 
+      {activeTab === 'candlestick-guide' && (
+        <CandleExplainer
+          selectedStock={selectedStock || momentumCandidateRows?.[0] || null}
+        />
+      )}
+
       {selectedStock && (
-        <div className="modal d-block" tabIndex="-1" role="dialog">
-          <div className="modal-dialog modal-lg modal-dialog-scrollable" role="document">
-            <div className="modal-content">
-              <div className="modal-header">
-                <h5 className="modal-title">
-                  {selectedStock.symbol || 'Stock'} Details
-                </h5>
-                <button
-                  type="button"
-                  className="btn-close"
-                  aria-label="Close"
-                  onClick={() => setSelectedStock(null)}
-                />
-              </div>
-
-              <div className="modal-body">
-                <div className="row g-2 small">
-                  {Object.entries(selectedStock)
-                    .filter(([key]) => key !== 'raw' && key !== 'institutionalDeals' && key !== 'marketDepth')
-                    .map(([key, value]) => (
-                      <div className="col-12 col-md-6" key={key}>
-                        <strong>{key}</strong>: {Array.isArray(value) ? value.join(', ') : String(value ?? '')}
-                      </div>
-                    ))}
-                </div>
-
-                {selectedStock.institutionalDeals?.length ? (
-                  <div className="mt-3">
-                    <h6>Institution Activity</h6>
-                    <TableView data={selectedStock.institutionalDeals} />
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        </div>
+        <StockDetailModal
+          stock={selectedStock}
+          onClose={() => setSelectedStock(null)}
+          onQuickTrade={(s) => {
+            setSelectedStock(null);
+            setActiveTab('trading');
+          }}
+        />
       )}
     </div>
   );
